@@ -481,7 +481,9 @@ function snapColour(c) {
     return c;
 }
 
+// pure white or black only goes with pure white or black
 function colourNear(a, b, tol) {
+    if (isPureWhite(a) !== isPureWhite(b) || isPureBlack(a) !== isPureBlack(b)) return false;
     return Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol && Math.abs(a[2] - b[2]) <= tol;
 }
 
@@ -491,7 +493,8 @@ function colourNear(a, b, tol) {
 function findLayer(container, name, kind) {
     for (var i = 0; i < container.layers.length; i++) {
         var L = container.layers[i];
-        if (L.name.toLowerCase() === name.toLowerCase() && L.typename === kind) return L;
+        if (L.name.toLowerCase() === name.toLowerCase() && L.typename === kind
+         && (kind !== "ArtLayer" || L.kind === LayerKind.NORMAL)) return L;
         if (L.typename === "LayerSet") {
             var hit = findLayer(L, name, kind);
             if (hit) return hit;
@@ -514,9 +517,18 @@ function isLightenBlend(bm) {
         || bm === BlendMode.LINEARDODGE;
 }
 
-// why it can't merge into that layer, if it can't
+// the outermost hidden or locked group L is in (or is), if any
+function outerBlocked(L) {
+    for (var out = null, p = L; p.typename !== "Document"; p = p.parent) {
+        if (p.typename === "LayerSet" && (!p.visible || p.allLocked)) out = p;
+    }
+    return out;
+}
+
+// why it can't paint into that layer or group, if it can't
 function mergeBlocker(L) {
-    if (L.allLocked || L.pixelsLocked) return "locked";
+    L = outerBlocked(L) || L;
+    if (L.allLocked || (L.typename === "ArtLayer" && L.pixelsLocked)) return "locked";
     if (!L.visible) return "hidden";
     return null;
 }
@@ -614,6 +626,18 @@ function groupsSingle(ctx, light, info) {
     return [{ mask: null, light: light, colour: colour }];
 }
 
+// one group: its mask is built straight in its wand and left as the selection
+function singleBucket(ctx, group) {
+    var doc = ctx.doc;
+    doc.selection.load(group.wand, SelectionType.REPLACE);
+    try { buildMask(doc, ctx.W, ctx.H, ctx.limit, ctx.trim, group.wand); }
+    finally {
+        for (var i = ctx.scratch.length - 1; i >= 0; i--) if (ctx.scratch[i] === group.wand) ctx.scratch.splice(i, 1);
+        dropActive(doc, group.wand);
+    }
+    return [{ mask: null, light: group.light, colour: group.colour }];
+}
+
 function buildGroupMasks(ctx, groups) {
     var doc = ctx.doc;
     for (var g = 0; g < groups.length; g++) {
@@ -676,6 +700,7 @@ function groupsByColour(ctx) {
         doc.selection.store(remainder, SelectionType.DIMINISH);
     }
     if (!groups.length) throw new Error("Nothing was selected.");
+    if (groups.length === 1) return singleBucket(ctx, groups[0]);
 
     buildGroupMasks(ctx, groups);
     var live = dropEnclosed(doc, groups);
@@ -719,6 +744,7 @@ function groupsByTone(ctx) {
         throw new Error("Nothing substantial was selected - the wand "
                       + "picked up only thin edges.");
     }
+    if (groups.length === 1) return singleBucket(ctx, groups[0]);
 
     buildGroupMasks(ctx, groups);
     var kept = dropEnclosed(doc, groups);
@@ -754,16 +780,21 @@ function paintGroups(ctx, groups) {
 
     restoreChannels(doc);
     var target  = findTarget(doc, needNormal);
-    var blocker = target.layer ? mergeBlocker(target.layer) : null;
+    var hit     = target.layer || target.group;
+    var blocker = hit ? mergeBlocker(hit) : null;
     var inPlace = !!target.layer && !blocker && fillsInPlace(target.layer);
     var merging = !!target.layer && !blocker && !inPlace;
 
     if (inPlace) {
         selectOnly(doc, target.layer);
     } else {
+        // a new layer inside a hidden or locked group can't be filled
+        var stuck = outerBlocked(doc.activeLayer);
         makeLayer(merging ? target.layer.name : LAYER_NAME);
-        if (target.layer)      doc.activeLayer.move(target.layer, ElementPlacement.PLACEBEFORE);
+        if (blocker)           doc.activeLayer.move(outerBlocked(hit) || hit, ElementPlacement.PLACEBEFORE);
+        else if (target.layer) doc.activeLayer.move(target.layer, ElementPlacement.PLACEBEFORE);
         else if (target.group) doc.activeLayer.move(target.group, ElementPlacement.INSIDE);
+        else if (stuck)        doc.activeLayer.move(stuck, ElementPlacement.PLACEBEFORE);
     }
 
     for (g = 0; g < groups.length; g++) {
@@ -776,7 +807,7 @@ function paintGroups(ctx, groups) {
         var keepName = target.layer.name, merged = doc.activeLayer.merge();
         if (merged.name !== keepName) merged.name = keepName;
     } else if (blocker) {
-        WARNING = LQ + target.layer.name + RQ + " is " + blocker + ", so the bubbles "
+        WARNING = LQ + (outerBlocked(hit) || hit).name + RQ + " is " + blocker + ", so the bubbles "
                 + "were left on their own " + LQ + LAYER_NAME + RQ + " layer just above it. "
                 + (blocker === "hidden" ? "Show" : "Unlock")
                 + " it and merge down if you want them combined.";

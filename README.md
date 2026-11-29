@@ -3,7 +3,7 @@
 A Photoshop script that erases the text inside speech bubbles.
 You select the bubbles, run the script, and it paints over the text, leaving clean, empty bubbles. The drawing around the bubbles isn't touched.
 
-Made to replace the current bubble cleaing actions going around.
+Made to replace the current bubble cleaning actions going around.
 
 ![Bubble Cleaner in Photoshop: magic wand at tolerance 10, shift-click the bubbles, File > Scripts > Bubble Cleaner [Plastic Tears]](docs/gifs/1-magic-wand.gif)
 
@@ -24,7 +24,7 @@ Or skip the install and pick the file with **File > Scripts > Browse...**
 ## How to use it
 
 1. Open your image in Photoshop.
-2. Select the bubbles you want to clean. Use the Magic Wand, or just draw a box around the text. You can select a lot of them at once. (If you use the magic wand, I suggest using a 5 to 15 tolerance)
+2. Select the bubbles you want to clean. Use the Magic Wand, or just draw a box around the text. You can select a lot of them at once. (If you use the magic wand, I suggest using a 5 to 15 tolerance, with Sample All Layers on)
 3. Run the script.
 
 That's it. The paint goes on its own layer called **Cleaning**, so the original page is never changed.
@@ -85,4 +85,4 @@ What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Feedback
 
-Tested on pages ranging from 760px to 4096px, grayscale and color. Only in Photoshop 2019 Bugs or ideas: open an issue here, or message me on Discord (**luigidesu**).
+Tested on pages ranging from 760px to 4096px, grayscale and color. Only in Photoshop 2019. Bugs or ideas: open an issue here, or message me on Discord (**luigidesu**).
