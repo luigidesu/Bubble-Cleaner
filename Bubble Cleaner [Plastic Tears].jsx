@@ -132,6 +132,13 @@ function contract(px, atBounds) {
     play("Contract " + px + "px", "contract", d);
 }
 
+function expand(px) {
+    var d = D();
+    d.putUnitDouble(cTID("By  "), cTID("#Pxl"), px);
+    d.putBoolean(sTID("selectionModifyEffectAtCanvasBounds"), false);
+    play("Expand " + px + "px", "expand", d);
+}
+
 // Select > Grow, works on whatever channel is active
 function grow(tol) {
     var d = D(), r = new ActionReference();
@@ -139,6 +146,20 @@ function grow(tol) {
     d.putReference(cTID("null"), r);
     d.putInteger(cTID("Tlrn"), tol);
     play("Grow", "grow", d);
+}
+
+// a magic wand click on the active channel, how is "addTo" or "subtractFrom"
+function magicWand(how, spot, tol) {
+    var d = D(), r = new ActionReference(), p = D();
+    r.putProperty(cTID("Chnl"), sTID("selection"));
+    d.putReference(cTID("null"), r);
+    p.putUnitDouble(cTID("Hrzn"), cTID("#Pxl"), spot[0]);
+    p.putUnitDouble(cTID("Vrtc"), cTID("#Pxl"), spot[1]);
+    d.putObject(cTID("T   "), cTID("Pnt "), p);
+    d.putInteger(cTID("Tlrn"), tol);
+    d.putBoolean(cTID("AntA"), false);
+    d.putBoolean(cTID("Cntg"), true);
+    play("Magic wand", how, d);
 }
 
 function inverse() { play("Inverse", "inverse", undefined); }
@@ -191,6 +212,17 @@ function docValue(key) {
     return executeActionGet(r).getUnitDoubleValue(sTID(key));
 }
 
+// counts the selected pixels by brightness, in color channel number at or in the active one
+function histogramOf(at) {
+    var r = new ActionReference(), k = sTID("histogram"), h = [];
+    r.putProperty(cTID("Prpr"), k);
+    if (at) r.putIndex(cTID("Chnl"), at);
+    else    r.putEnumerated(cTID("Chnl"), cTID("Ordn"), cTID("Trgt"));
+    var l = executeActionGet(r).getList(k);
+    for (var v = 0; v < 256; v++) h.push(l.getInteger(v));
+    return h;
+}
+
 function pageSizePx() {
     var k = docValue("resolution") / 72;
     return [Math.round(docValue("width") * k), Math.round(docValue("height") * k)];
@@ -203,7 +235,6 @@ function pageSizePx() {
 
 var chanDirty  = false;     // an alpha channel is active
 var chanActive = null;      // which one
-var compShown  = false;     // the color channels are visible too
 var savedChans = [], savedNames = [];                                // channels made by storeNew
 var savedTag   = "Bubble Cleaner " + (new Date().getTime() % 100000) + "-";
 
@@ -223,7 +254,7 @@ function compositeActive(doc) {
 function useChannel(doc, ch) {
     if (chanDirty && chanActive === ch) return;
     doc.activeChannels = [ch];
-    chanDirty = true; chanActive = ch; compShown = false;
+    chanDirty = true; chanActive = ch;
 }
 
 // back to the normal color channels
@@ -231,30 +262,37 @@ function restoreChannels(doc) {
     if (!chanDirty) return;
     doc = doc || app.activeDocument;
     doc.activeChannels = doc.componentChannels;
-    chanDirty = false; chanActive = null; compShown = false;
+    chanDirty = false; chanActive = null;
 }
 
-// lets it read colors without leaving the alpha channel
-function readable(doc) {
-    if (!chanDirty || compShown) return;
-    var c = doc.componentChannels;
-    for (var i = 0; i < c.length; i++) c[i].visible = true;
-    compShown = true;
-}
-
-// copies the selection into a new channel and makes it active
-function activeCopy(doc) {
-    var c = doc.channels.add();
-    chanDirty = true; chanActive = c; compShown = false;
-    try { doc.selection.store(c, SelectionType.REPLACE); }
-    catch (e) { dropActive(doc, c); throw e; }
+// copies the selection into a new active channel, hard makes it pure black and white
+function activeCopy(doc, hard) {
+    var d = D(), calc = D(), r = new ActionReference(), c;
+    r.putProperty(cTID("Chnl"), sTID("selection"));
+    d.putClass(cTID("Nw  "), cTID("Chnl"));
+    calc.putReference(cTID("T   "), r);
+    calc.putEnumerated(cTID("Clcl"), cTID("Clcn"), hard ? sTID("hardMix") : cTID("Nrml"));
+    calc.putReference(cTID("Src2"), r);
+    d.putObject(cTID("Usng"), cTID("Clcl"), calc);
+    try {
+        executeAction(sTID("make"), d, DialogModes.NO);
+        c = doc.channels[doc.channels.length - 1];
+        chanDirty = true; chanActive = c;
+    } catch (e) {
+        // it can't when a group is selected in the Layers panel, so do it the long way
+        c = doc.channels.add();
+        chanDirty = true; chanActive = c;
+        try { doc.selection.store(c, SelectionType.REPLACE); }
+        catch (e2) { dropActive(doc, c); throw e2; }
+        if (hard) hardenChannel(doc, c);
+    }
     return c;
 }
 
 function dropActive(doc, c) {
     var wasActive = chanDirty && chanActive === c;
     try { c.remove(); } catch (e) { return; }
-    if (wasActive) { chanDirty = false; chanActive = null; compShown = false; }
+    if (wasActive) { chanDirty = false; chanActive = null; }
 }
 
 // deletes the temporary channels, the saved ones all in one go
@@ -319,26 +357,80 @@ function outsidePatch(doc, W, H) {
     return [[x, y], [x + 2, y], [x + 2, y + 2], [x, y + 2]];
 }
 
+// how many pixels of the active channel are selected, counting the ones up to this bright
+function countPixels(upTo) {
+    for (var h = histogramOf(), n = 0, v = 0; v <= upTo; v++) n += h[v];
+    return n;
+}
+
+// fills every hole up to the limit in a few steps. Says no if it can't be sure of the result
+function fillHoles(doc, W, H, limit) {
+    var b = selBoundsPx(doc), out = null;       // out is a page corner well outside the selection
+    if      (b[0] > limit || b[1] > limit) out = [0, 0];
+    else if (W - b[2] > limit)             out = [W - 1, 0];
+    else if (H - b[3] > limit)             out = [0, H - 1];
+    if (!out || limit < 3) return false;
+
+    try {
+        // odd sizes get their last pixel later, and very soft selections go the long way
+        var odd = limit % 2, reach = limit - odd, soft = 0, h, v;
+        if (odd) {
+            for (h = histogramOf(), v = 128; v < 255; v++) soft += h[v];
+            if (soft * 4 > h[255]) return false;
+        }
+        expand(reach);
+
+        // small bubble: enough if all its holes together are smaller than one big hole
+        if (b[0] >= limit && b[1] >= limit && b[2] < W && b[3] < H
+         && (b[2] - b[0]) * (b[3] - b[1]) < 40 * limit * limit) {
+            magicWand("subtractFrom", [b[0] - reach + 1, b[1] - reach + 1], GROW_TOL);
+            if (countPixels(GROW_TOL) < 3.5 * (reach - 2) * (reach - 2)) return true;
+        }
+
+        // with the outside added the whole page is selected, unless there's a big hole
+        magicWand("addTo", out, GROW_TOL);
+        var missing = W * H - countPixels(255);
+        if (!missing) {
+            if (soft) expand(1);
+            magicWand("subtractFrom", out, GROW_TOL);
+            return true;
+        }
+
+        // only the middle of the big holes is missing: grow it back, and the outside with it
+        inverse();
+        if (countPixels(0) < missing) return false;
+        var x = Math.max(0, out[0] - 2), y = Math.max(0, out[1] - 2);
+        doc.selection.select([[x, y], [x + 3, y], [x + 3, y + 3], [x, y + 3]], SelectionType.EXTEND);
+        if (odd) contract(1, false);
+        grow(GROW_TOL);
+        inverse();
+        return true;
+    } catch (e) { return false; }
+}
+
 // Turns the selection into the area to paint: the bubble plus the text holes inside it.
-// Same steps as the White Bubbles action. own is a channel that already holds the selection.
+// Same result as the White Bubbles action. own is a channel that already holds the selection.
 function buildMask(doc, W, H, holeLimit, trim, own) {
     var mask = own || activeCopy(doc);
     try {
         if (own) useChannel(doc, own);
-        if (holeLimit > 0) {
-            var box = bboxRect(doc, W, H, 2 * holeLimit + trim + 8);
-            inverse();
-            doc.selection.select(box, SelectionType.INTERSECT);
-            contract(holeLimit, false);
-            grow(GROW_TOL);
-            inverse();
-        } else {
-            var patch = outsidePatch(doc, W, H);
-            if (!patch) throw new Error("The selection reaches every edge of the page, "
-                                      + "so there is no outside to flood from.");
-            doc.selection.select(patch);
-            grow(FLOOD_TOL);
-            inverse();
+        var box = bboxRect(doc, W, H, 2 * holeLimit + trim + 8);
+        if (!fillHoles(doc, W, H, holeLimit)) {
+            // the long way, same steps as the action
+            if (holeLimit > 0) {
+                doc.selection.select(box, SelectionType.REPLACE);
+                doc.selection.load(mask, SelectionType.DIMINISH);
+                contract(holeLimit, false);
+                grow(GROW_TOL);
+                inverse();
+            } else {
+                var patch = outsidePatch(doc, W, H);
+                if (!patch) throw new Error("The selection reaches every edge of the page, "
+                                          + "so there is no outside to flood from.");
+                doc.selection.select(patch);
+                grow(FLOOD_TOL);
+                inverse();
+            }
         }
 
         if (trim > 0) contract(trim, false);
@@ -354,18 +446,15 @@ function buildMask(doc, W, H, holeLimit, trim, own) {
 // throws away bits of the selection thinner than px, keeps the rest whole
 function openSelection(doc, px, own) {
     var stored = own || activeCopy(doc);
-    var ok = false;
     try {
         if (own) useChannel(doc, own);
         try { contract(px, false); } catch (e) { return false; }
         if (!hasSelection(doc)) return false;
         grow(FLOOD_TOL);
-        ok = true;
     } finally {
-        if (ok) { try { doc.selection.load(stored, SelectionType.INTERSECT); } catch (e) {} }
         if (!own) dropActive(doc, stored);
     }
-    return hasSelection(doc);
+    return true;
 }
 
 // makes a saved channel pure black and white (needs nothing selected to work)
@@ -378,7 +467,8 @@ function hardenChannel(doc, chan) {
 function channelEmpty(doc, chan) {
     try {
         if (hasSelection(doc)) return false;
-        var h = chan.histogram;
+        useChannel(doc, chan);
+        var h = histogramOf();
         for (var v = 128; v < 256; v++) if (h[v]) return false;
         return true;
     } catch (e) {
@@ -386,22 +476,24 @@ function channelEmpty(doc, chan) {
     }
 }
 
-// selects one bubble out of the ones saved in chan, false when none are left
-function peelComponent(doc, chan) {
+// selects one bubble out of the ones saved in chan (loaded = they're selected already)
+function peelComponent(doc, chan, loaded) {
     useChannel(doc, chan);
-    doc.selection.load(chan, SelectionType.REPLACE);
+    if (!loaded) doc.selection.load(chan, SelectionType.REPLACE);
     if (!hasSelection(doc)) return false;
     var b = selBoundsPx(doc);
-    doc.selection.select([[b[0], b[1]], [b[2], b[1]], [b[2], b[1] + 2], [b[0], b[1] + 2]],
+    doc.selection.select([[b[0], b[1]], [b[2], b[1]], [b[2], b[1] + 1], [b[0], b[1] + 1]],
                          SelectionType.INTERSECT);
     if (!hasSelection(doc)) return false;
+    // the top row can have pieces of more than one bubble, keep the first
     var c = selBoundsPx(doc);
-    doc.selection.select([[c[0], c[1]], [c[0] + 2, c[1]], [c[0] + 2, c[3]], [c[0], c[3]]],
-                         SelectionType.INTERSECT);
-    if (!hasSelection(doc)) return false;
+    if (countPixels(255) < c[2] - c[0]) {
+        doc.selection.select([[c[0], c[1]], [c[0] + 1, c[1]], [c[0] + 1, c[3]], [c[0], c[3]]],
+                             SelectionType.INTERSECT);
+        if (!hasSelection(doc)) return false;
+    }
     grow(FLOOD_TOL);
-    doc.selection.load(chan, SelectionType.INTERSECT);
-    return hasSelection(doc);
+    return true;
 }
 
 // Drops anything that sits inside another group, like the letters
@@ -425,8 +517,6 @@ function dropEnclosed(doc, groups) {
             if (!hasSelection(doc)) { alive = false; break; }
             useChannel(doc, groups[g].mask);
             grow(FLOOD_TOL);
-            doc.selection.load(groups[g].mask, SelectionType.INTERSECT);
-            if (!hasSelection(doc)) { alive = false; break; }
             doc.selection.store(groups[g].mask, SelectionType.REPLACE);
         }
         if (alive) kept.push(groups[g]);
@@ -447,10 +537,9 @@ function medianOf(h) {
 
 // the selection's color, how much of it is light, and if there's more than one color in it
 function readSelection(doc) {
-    readable(doc);
-    var chans = doc.componentChannels, m = [], c, h, v, med, n, far, tot = 0, light = 0, mixed = false;
-    for (c = 0; c < chans.length; c++) {
-        h = chans[c].histogram;
+    var count = doc.componentChannels.length, m = [], c, h, v, med, n, far, tot = 0, light = 0, mixed = false;
+    for (c = 0; c < count; c++) {
+        h = histogramOf(c + 1);
         med = medianOf(h);
         m.push(med);
         n = 0; far = 0;
@@ -489,19 +578,6 @@ function colourNear(a, b, tol) {
 
 
 // ---------------- Layers ----------------
-
-function findLayer(container, name, kind) {
-    for (var i = 0; i < container.layers.length; i++) {
-        var L = container.layers[i];
-        if (L.name.toLowerCase() === name.toLowerCase() && L.typename === kind
-         && (kind !== "ArtLayer" || L.kind === LayerKind.NORMAL)) return L;
-        if (L.typename === "LayerSet") {
-            var hit = findLayer(L, name, kind);
-            if (hit) return hit;
-        }
-    }
-    return null;
-}
 
 function isLightenLayer(name) {
     for (var i = 0; i < LIGHTEN_LAYERS.length; i++) {
@@ -571,24 +647,30 @@ function selectOnly(doc, L) {
 
 // the first TARGETS layer or group that exists
 function findTarget(doc, needNormal) {
-    var i, L;
-    for (i = 0; i < TARGETS.length; i++) {
-        if (needNormal && isLightenLayer(TARGETS[i])) continue;
-        L = findLayer(doc, TARGETS[i], "ArtLayer");
-        if (L) {
-            if (needNormal && isLightenBlend(L.blendMode)) continue;
-            return { layer: L, group: null };
+    var found = { ArtLayer: [], LayerSet: [] };
+
+    // goes through the layers once, from the top
+    function look(layers) {
+        for (var j = 0, n = layers.length; j < n; j++) {
+            var L = layers[j], kind = L.typename, name = L.name.toLowerCase();
+            for (var t = 0; t < TARGETS.length; t++) {
+                if (name === TARGETS[t].toLowerCase() && !found[kind][t]
+                 && (kind === "LayerSet" || L.kind === LayerKind.NORMAL)) found[kind][t] = L;
+            }
+            if (kind === "LayerSet") look(L.layers);
         }
     }
-    for (i = 0; i < TARGETS.length; i++) {
-        if (needNormal && isLightenLayer(TARGETS[i])) continue;
-        L = findLayer(doc, TARGETS[i], "LayerSet");
-        if (L) {
-            if (needNormal && isLightenBlend(L.blendMode)) continue;
-            return { layer: null, group: L };
+    look(doc.layers);
+
+    function first(list) {
+        for (var i = 0; i < TARGETS.length; i++) {
+            var L = list[i];
+            if (L && !(needNormal && (isLightenLayer(TARGETS[i]) || isLightenBlend(L.blendMode)))) return L;
         }
+        return null;
     }
-    return { layer: null, group: null };
+    var layer = first(found.ArtLayer);
+    return { layer: layer, group: layer ? null : first(found.LayerSet) };
 }
 
 
@@ -658,25 +740,23 @@ function groupsByColour(ctx) {
     var doc = ctx.doc, groups = [], g;
 
     // what's left to go through
-    var remainder = ctx.keep(activeCopy(doc));
-    hardenChannel(doc, remainder);
+    var remainder = ctx.keep(activeCopy(doc, true));
 
     // clear out the noise first so it doesn't count as bubbles
     doc.selection.load(remainder, SelectionType.REPLACE);
-    if (openSelection(doc, Math.max(2, Math.round(ctx.limit / SPECK_OPEN)), remainder)) {
-        doc.selection.store(remainder, SelectionType.REPLACE);
-    }
+    var loaded = openSelection(doc, Math.max(2, Math.round(ctx.limit / SPECK_OPEN)), remainder);
+    if (loaded) doc.selection.store(remainder, SelectionType.REPLACE);
 
     var retried = false, made = 0;
     for (var it = 0; made < MAX_BUBBLES && it < MAX_BUBBLES * 20; it++) {
-        if (!peelComponent(doc, remainder)) {
+        if (!peelComponent(doc, remainder, loaded)) {
             // one more try before giving up, unless there's really nothing left
             if (retried || channelEmpty(doc, remainder)) break;
             retried = true;
             hardenChannel(doc, remainder);
             if (!peelComponent(doc, remainder)) break;
         }
-        retried = false;
+        retried = loaded = false;
 
         var b = selBoundsPx(doc);
         if (b[2] - b[0] < SPECK && b[3] - b[1] < SPECK) {   // too small, skip it
@@ -714,9 +794,7 @@ function groupsByColour(ctx) {
 function groupsByTone(ctx) {
     var doc = ctx.doc, groups = [];
 
-    var wand = ctx.keep(storeNew(doc));
-
-    hardenChannel(doc, wand);
+    var wand = ctx.keep(activeCopy(doc, true));
     doc.selection.load(wand, SelectionType.REPLACE);
     if (!hasSelection(doc)) throw new Error("The selection is too faint: no pixel in it is "
                                        + "more than half selected, so there is nothing to fill.");
