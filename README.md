@@ -7,9 +7,9 @@ Made to replace the current bubble cleaning actions going around.
 
 ![Bubble Cleaner in Photoshop: magic wand at tolerance 10, shift-click the bubbles, File > Scripts > Bubble Cleaner [Plastic Tears]](docs/gifs/1-magic-wand.gif)
 
-WAY faster than the current actions, doesn't get any slower on big documents or heavy layered ones. Takes about half a second in any page on my T480, so it's probably way faster on your machine
+WAY faster than the current actions, doesn't get any slower on big documents or heavy layered ones. Takes less than half a second in any page on my T480, so it's probably way faster on your machine
 
-![Bubble Cleaner Script vs the White Bubbles action: the script stays around half a second on every page, the action climbs to 6.8 seconds on a 13-layer spread](docs/speed.png)
+![Bubble Cleaner vs the White Bubbles action: the script stays under half a second on every page, the action climbs to 6.6 seconds on a 13-layer spread](docs/speed.png)
 
 ## Installation
 

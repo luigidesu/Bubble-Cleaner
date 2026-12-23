@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2
+- Faster: painting everything one color (white or black) takes about 20 to 30% less time. A small bubble went from around 0.47s to 0.33s on my T480. Bubbles with a big drawing inside gain little or nothing.
+- Faster: `"colour"` with several bubbles selected at once, 6 bubbles on a small page went from 3.0s to 2.3s. `"black and white"` is a bit faster too.
+- Fixed: a Cleaning layer inside a hidden or locked group made the run fail, or painted where you couldn't see it. Now the paint goes on its own Cleaning layer above that group, and it tells you.
+- Fixed: a text layer named "Cleaning" isn't mistaken for the layer to paint on anymore.
+- Fixed: in `"colour"`, a white bubble next to a light gray one came out gray.
+- The white and black results are the same as v1.1.
+
 ## v1.1
 The file is now just `Bubble Cleaner [Plastic Tears].jsx`, the version is written inside it. Updating from v1.0: delete `Bubble Cleaner v1.0 [Plastic Tears].jsx` from the Scripts folder when you add this one, or the menu shows it twice.
 

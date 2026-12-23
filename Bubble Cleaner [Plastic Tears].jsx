@@ -4,7 +4,7 @@
 <enableinfo>true</enableinfo>
 <category>Plastic Tears</category>
 <about>
-Bubble Cleaner v1.1 by Plastic Tears
+Bubble Cleaner v1.2 by Plastic Tears
 
 https://plastictears.com/
 </about>
@@ -12,7 +12,7 @@ https://plastictears.com/
 */
 
 
-// Bubble Cleaner v1.1 [Plastic Tears]
+// Bubble Cleaner v1.2 [Plastic Tears]
 //
 // Paints over the text inside speech bubbles.
 // Select the bubbles (magic wand, marquee, lasso, whatever you like), then run it.
@@ -372,16 +372,14 @@ function fillHoles(doc, W, H, limit) {
     if (!out || limit < 3) return false;
 
     try {
-        // odd sizes get their last pixel later, and very soft selections go the long way
-        var odd = limit % 2, reach = limit - odd, soft = 0, h, v;
-        if (odd) {
-            for (h = histogramOf(), v = 128; v < 255; v++) soft += h[v];
-            if (soft * 4 > h[255]) return false;
-        }
+        // feathered means lots of half-selected pixels
+        var odd = limit % 2, reach = limit - odd, half = 0;
+        for (var h = histogramOf(), v = 128; v < 255; v++) half += h[v];
+        var feathered = half * 4 > h[255];
         expand(reach);
 
         // small bubble: enough if all its holes together are smaller than one big hole
-        if (b[0] >= limit && b[1] >= limit && b[2] < W && b[3] < H
+        if (!feathered && b[0] >= limit && b[1] >= limit && b[2] < W && b[3] < H
          && (b[2] - b[0]) * (b[3] - b[1]) < 40 * limit * limit) {
             magicWand("subtractFrom", [b[0] - reach + 1, b[1] - reach + 1], GROW_TOL);
             if (countPixels(GROW_TOL) < 3.5 * (reach - 2) * (reach - 2)) return true;
@@ -391,12 +389,13 @@ function fillHoles(doc, W, H, limit) {
         magicWand("addTo", out, GROW_TOL);
         var missing = W * H - countPixels(255);
         if (!missing) {
-            if (soft) expand(1);
+            if (odd && !doc.selection.solid) return false;
             magicWand("subtractFrom", out, GROW_TOL);
             return true;
         }
 
         // only the middle of the big holes is missing: grow it back, and the outside with it
+        if (odd && feathered) return false;
         inverse();
         if (countPixels(0) < missing) return false;
         var x = Math.max(0, out[0] - 2), y = Math.max(0, out[1] - 2);
